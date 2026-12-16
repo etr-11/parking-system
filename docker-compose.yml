@@ -1,0 +1,66 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres-demo-password}
+      PARKING_DB_PASSWORD: ${PARKING_DB_PASSWORD:-parking-demo-password}
+      BOOKING_DB_PASSWORD: ${BOOKING_DB_PASSWORD:-booking-demo-password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  parking-service:
+    build:
+      context: .
+      dockerfile: parking-service/Dockerfile
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-demo-only-secret-replace-with-32-random-bytes}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-demo-internal-token}
+      DATABASE_URL: jdbc:postgresql://postgres:5432/parking_db
+      DATABASE_USER: parking_app
+      DATABASE_PASSWORD: ${PARKING_DB_PASSWORD:-parking-demo-password}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.test}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin-demo-123}
+    depends_on:
+      postgres:
+        condition: service_healthy
+  booking-service:
+    build:
+      context: .
+      dockerfile: booking-service/Dockerfile
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-demo-only-secret-replace-with-32-random-bytes}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-demo-internal-token}
+      DATABASE_URL: jdbc:postgresql://postgres:5432/booking_db
+      DATABASE_USER: booking_app
+      DATABASE_PASSWORD: ${BOOKING_DB_PASSWORD:-booking-demo-password}
+      REDIS_HOST: redis
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  api-gateway:
+    build:
+      context: .
+      dockerfile: api-gateway/Dockerfile
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-demo-only-secret-replace-with-32-random-bytes}
+    ports:
+      - "8080:8080"
+    depends_on:
+      - parking-service
+      - booking-service
+volumes:
+  pgdata:

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Парковка кампуса</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f4;color:#172921;font:16px/1.5 system-ui,sans-serif}header{background:#102e24;color:#fff;padding:19px max(5vw,20px);display:flex;justify-content:space-between;align-items:center;gap:12px}header strong{letter-spacing:.04em}header a{color:#d5eadf}main{max-width:1120px;margin:auto;padding:40px 20px 70px}h1{font-size:clamp(34px,6vw,57px);line-height:1.04;margin:0 0 14px;letter-spacing:-.05em}h2{margin:0 0 16px;font-size:23px}h3{margin:0 0 6px}p{margin:0 0 16px;color:#52655c}.panel{background:#fff;border:1px solid #dce5df;border-radius:20px;padding:24px;margin:20px 0}.controls{display:grid;grid-template-columns:1.3fr 1fr 1fr auto;gap:12px;align-items:end}label{display:grid;gap:6px;font-weight:600}input,select,button{font:inherit;border-radius:10px;padding:10px 12px;min-width:0}input,select{border:1px solid #bacac0;background:#fff;color:#20392e}button{border:1px solid #186445;background:#186445;color:#fff;font-weight:650;cursor:pointer}button.secondary{color:#174c37;background:#edf6f0;border-color:#c4dfce}button:disabled{opacity:.55;cursor:default}#slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:10px;margin-bottom:16px}.slot{min-height:77px;background:#e6f4eb;color:#174e34;border-color:#accfb9;text-align:left}.slot small{display:block;font-weight:400}.slot:disabled{background:#e8ebe9;color:#4f5c55;border-color:#ced7d0}.slot[aria-pressed=true]{background:#186445;color:white}.line{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between}.notice{min-height:24px;color:#205d3d}.error{color:#a12727}.booking{padding:14px 0;border-top:1px solid #dbe5dd}.pill{background:#e6f4eb;border-radius:30px;padding:4px 10px;font-size:13px}.form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.form label{flex:1 1 190px}.hero{background:#dcefe2;border-radius:24px;padding:34px}.hero p{margin:0}.legend{font-size:14px}button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #bf7715;outline-offset:3px}[hidden]{display:none!important}@media(max-width:750px){.controls{grid-template-columns:1fr 1fr}.hero{padding:24px}main{padding-top:24px}}@media(max-width:460px){.controls{grid-template-columns:1fr}.panel{padding:16px}}
+</style></head>
+<body><header><strong>Парковка кампуса</strong><div class="line"><a href="/docs">Swagger API</a><button id="logout" class="secondary" hidden>Выйти</button></div></header>
+<main><div class="hero"><h1>Забронируйте<br>парковочное место</h1><p>Выберите парковку, укажите время и найдите свободное место.</p></div>
+<p id="notice" class="notice" role="status" aria-live="polite"></p>
+<section class="panel" id="auth"><h2>Вход в систему</h2><form id="login" class="form"><label>Электронная почта<input id="email" type="email" autocomplete="username" required></label><label>Пароль<input id="password" type="password" minlength="8" autocomplete="current-password" required></label><button>Войти</button><button type="submit" class="secondary" value="register">Зарегистрироваться</button><button type="button" class="secondary" id="demo">Войти на демостенд</button></form></section>
+<div id="dashboard" hidden><section class="panel"><h2>Парковка и время</h2><form id="search" class="controls"><label>Парковка<select id="parking" required></select></label><label>С<input id="from" type="datetime-local" required></label><label>До<input id="to" type="datetime-local" required></label><button>Найти места</button></form></section>
+<section class="panel" id="map" hidden><div class="line"><h2>Парковочные места</h2><p class="legend">Зелёные — свободны, серые — недоступны</p></div><div id="slots"></div><div class="line"><strong id="summary">Выберите свободное место</strong><button id="reserve" disabled>Забронировать</button></div></section>
+<section class="panel"><h2>Мои брони</h2><div id="bookings"></div></section></div></main>
+<script>
+const $=id=>document.getElementById(id);
+let token=sessionStorage.getItem('parking-token'), snapshot=null, selected=null, parks=[], labels=new Map(), searchVersion=0;
+const statuses={RESERVED:'Забронировано',CHECKED_IN:'Машина на парковке',COMPLETED:'Завершено',CANCELLED:'Отменено'};
+const money=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'}).format(n);
+const date=v=>new Date(v).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
+const inputDate=d=>new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+$('from').value=inputDate(new Date()); $('to').value=inputDate(new Date(Date.now()+3600000));
+function message(text,error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error)}
+function node(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
+async function request(path,body,secured=true){
+ const headers={};if(secured&&token)headers.Authorization='Bearer '+token;
+ if(body!==undefined)headers['Content-Type']='application/json';
+ const response=await fetch(path,{headers,method:body===undefined?'GET':'POST',body:body===undefined?undefined:JSON.stringify(body)});
+ const result=await response.json().catch(()=>({}));
+ if(!response.ok){
+  if(response.status===401&&secured)signOut();
+  throw new Error(({401:'Проверьте данные для входа или войдите снова.',409:'Место уже занято или действие недоступно для этой брони.',503:'Сервис временно недоступен. Попробуйте ещё раз.'})[response.status]||result.message||'Ошибка HTTP '+response.status);
+ }
+ return result;
+}
+function resetMap(){searchVersion++;snapshot=null;selected=null;$('map').hidden=true;$('reserve').disabled=true}
+function signOut(){token=null;sessionStorage.removeItem('parking-token');resetMap();labels.clear();$('dashboard').hidden=true;$('logout').hidden=true;$('auth').hidden=false}
+async function enter(credentials,register){
+ if(register)await request('/api/auth/register',credentials,false);
+ token=(await request('/api/auth/login',credentials,false)).accessToken;
+ sessionStorage.setItem('parking-token',token);
+ $('password').value='';
+ await dashboard();
+}
+async function dashboard(){
+ $('auth').hidden=true;$('dashboard').hidden=false;$('logout').hidden=false;
+ parks=await request('/api/parkings');
+ $('parking').replaceChildren(...parks.map(p=>new Option(p.name+' · '+money(p.tariff)+'/ч',p.id)));
+ if(!parks.length)message('В каталоге пока нет парковок.');
+ await bookings();
+}
+$('login').onsubmit=e=>{e.preventDefault();run(e.submitter,()=>enter({email:$('email').value,password:$('password').value},e.submitter.value==='register'))};
+$('demo').onclick=()=>run($('demo'),()=>enter({email:'admin@example.test',password:'Admin-demo-123'},false));
+$('logout').onclick=()=>{signOut();message('Вы вышли из системы.')};
+for(const id of ['from','to','parking'])$(id).onchange=resetMap;
+$('search').onsubmit=e=>{e.preventDefault();run(e.submitter,search)};
+async function search(){
+ resetMap();
+ const version=searchVersion, parking=parks.find(p=>p.id===$('parking').value);
+ const from=new Date($('from').value),to=new Date($('to').value);
+ if(!parking||!(from<to)||to<=new Date())throw new Error('Проверьте парковку и интервал бронирования.');
+ const query=new URLSearchParams({from:from.toISOString(),to:to.toISOString()});
+ const [all,free]=await Promise.all([request('/api/parkings/'+parking.id+'/spaces'),request('/api/parkings/'+parking.id+'/availability?'+query)]);
+ if(version!==searchVersion)return;
+ snapshot={from:query.get('from'),to:query.get('to'),cost:Math.ceil((to-from)/3600000)*parking.tariff};
+ const available=new Set(free.map(s=>s.id));
+ $('slots').replaceChildren(...all.map(s=>{
+  labels.set(s.id,s.label);
+  const b=node('button',s.label,'slot');
+  b.append(node('small',available.has(s.id)?'Свободно · зона '+s.zone:'Недоступно'));
+  b.disabled=!available.has(s.id);b.setAttribute('aria-pressed','false');
+  b.onclick=()=>{
+   for(const item of $('slots').children)item.setAttribute('aria-pressed','false');
+   b.setAttribute('aria-pressed','true');selected=s;
+   $('summary').textContent='Место '+s.label+' · '+money(snapshot.cost)+' предварительно';
+   $('reserve').disabled=false;
+  };
+  return b;
+ }));
+ $('summary').textContent=free.length?'Выберите свободное место':'Свободных мест на этот интервал нет';
+ $('map').hidden=false;
+}
+$('reserve').onclick=()=>run($('reserve'),async()=>{
+ if(!snapshot||!selected)return;
+ const {from,to}=snapshot;
+ try{await request('/api/bookings',{spaceId:selected.id,from,to});}
+ catch(e){await search().catch(()=>{});throw e}
+ await Promise.all([bookings(),search()]);message('Бронь создана. Она появилась в разделе «Мои брони».');
+});
+async function bookings(){
+ const list=await request('/api/bookings');
+ $('bookings').replaceChildren(...(list.length?list.map(b=>{
+  const card=node('article','','booking'), title=node('div','','line');
+  title.append(node('h3',labels.has(b.spaceId)?'Место '+labels.get(b.spaceId):'Бронь '+b.id.slice(0,8)),node('span',statuses[b.status]||b.status,'pill'));
+  card.append(title,node('p',date(b.from)+' — '+date(b.to)+' · '+money(b.finalCost??b.estimatedCost)));
+  const actions=node('div','','line');
+  for(const [type,caption] of (b.status==='RESERVED'?[['cancel','Отменить'],['check-in','Отметить заезд']]:b.status==='CHECKED_IN'?[['check-out','Отметить выезд']]:[])){
+   const button=node('button',caption,'secondary');
+   if(type==='check-in')button.disabled=Date.now()<Date.parse(b.from)||Date.now()>=Date.parse(b.to);
+   button.onclick=()=>run(button,async()=>{await request('/api/bookings/'+b.id+'/'+type,{});await bookings();if(snapshot)await search();message('Статус брони обновлён.');});
+   actions.append(button);
+  }
+  card.append(actions);return card;
+ }):[node('p','У вас пока нет броней.')]));
+}
+async function run(button,action){if(button)button.disabled=true;message('');try{await action()}catch(e){message(e.message,true)}finally{if(button)button.disabled=button.id==='reserve'&&(!selected||!snapshot)}}
+if(token)dashboard().catch(e=>message(e.message,true));
+</script></body></html>
